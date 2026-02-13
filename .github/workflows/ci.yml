@@ -1,0 +1,148 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    name: Test on Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        python-version: ['3.8', '3.9', '3.10', '3.11']
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v4
+      with:
+        python-version: ${{ matrix.python-version }}
+    
+    - name: Cache dependencies
+      uses: actions/cache@v3
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-pip-
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements.txt
+        pip install flake8 black pytest
+    
+    - name: Lint with flake8
+      run: |
+        # Stop the build if there are Python syntax errors or undefined names
+        flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+        # Exit-zero treats all errors as warnings
+        flake8 . --count --exit-zero --max-complexity=10 --max-line-length=88 --statistics
+    
+    - name: Check code formatting with Black
+      run: |
+        black --check .
+    
+    - name: Train model
+      run: |
+        python fraud_detection_realtime.py
+      timeout-minutes: 5
+    
+    - name: Test model file exists
+      run: |
+        test -f fraud_model.pkl || (echo "Model file not created" && exit 1)
+    
+    - name: Upload model artifact
+      uses: actions/upload-artifact@v3
+      with:
+        name: fraud-model-${{ matrix.python-version }}
+        path: fraud_model.pkl
+        retention-days: 7
+
+  api-test:
+    name: API Integration Tests
+    needs: test
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+    
+    - name: Install dependencies
+      run: |
+        pip install -r requirements.txt
+    
+    - name: Download model artifact
+      uses: actions/download-artifact@v3
+      with:
+        name: fraud-model-3.9
+    
+    - name: Start API server
+      run: |
+        python fraud_api.py &
+        sleep 10
+    
+    - name: Run API tests
+      run: |
+        python test-api.py
+    
+    - name: Check API health
+      run: |
+        curl -f http://localhost:5000/health || exit 1
+
+  security:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Run Bandit security scan
+      run: |
+        pip install bandit
+        bandit -r . -ll
+    
+    - name: Check for secrets
+      uses: trufflesecurity/trufflehog@main
+      with:
+        path: ./
+        base: main
+        head: HEAD
+
+  docker:
+    name: Docker Build
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Download model
+      uses: actions/download-artifact@v3
+      with:
+        name: fraud-model-3.9
+    
+    - name: Build Docker image
+      run: |
+        docker build -t fraud-detector:latest .
+    
+    - name: Test Docker container
+      run: |
+        docker run -d -p 5000:5000 --name test-container fraud-detector:latest
+        sleep 10
+        curl -f http://localhost:5000/health || exit 1
+        docker stop test-container
