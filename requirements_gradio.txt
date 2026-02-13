@@ -1,0 +1,18 @@
+# Core ML libraries
+numpy
+pandas
+scikit-learn
+joblib
+
+# API framework
+flask
+flask-cors
+
+# Visualization
+matplotlib
+seaborn
+
+# Optional but recommended
+requests
+python-dotenv
+gradio
